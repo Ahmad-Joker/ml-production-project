@@ -1,0 +1,64 @@
+"""Load the dataset, inspect it, and split it into train and test sets."""
+
+from pathlib import Path
+
+import pandas as pd
+from sklearn.datasets import load_breast_cancer
+from sklearn.model_selection import train_test_split
+
+from production_app.logging_config import get_logger
+
+logger = get_logger(__name__)
+
+# In this dataset: 0 = malignant, 1 = benign
+CLASS_NAMES: list[str] = [str(name) for name in load_breast_cancer().target_names]
+
+
+def load_dataset() -> tuple[pd.DataFrame, pd.Series]:
+    """Load Breast Cancer Wisconsin and return features (X) and labels (y)."""
+    dataset = load_breast_cancer(as_frame=True)
+    features, labels = dataset.data, dataset.target
+    logger.info(
+        "Loaded dataset: %d rows, %d features", features.shape[0], features.shape[1]
+    )
+    return features, labels
+
+
+def summarize_dataset(features: pd.DataFrame, labels: pd.Series) -> dict[str, object]:
+    """Return basic facts about the data: shape, missing values, class counts."""
+    class_counts = {
+        CLASS_NAMES[label]: int(count)
+        for label, count in labels.value_counts().sort_index().items()
+    }
+    summary = {
+        "n_rows": features.shape[0],
+        "n_features": features.shape[1],
+        "missing_values": int(features.isna().sum().sum()),
+        "class_counts": class_counts,
+    }
+    logger.info("Dataset summary: %s", summary)
+    return summary
+
+
+def split_data(
+    features: pd.DataFrame, labels: pd.Series, test_size: float, random_seed: int
+) -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    """Split into train/test sets, keeping the class ratio the same (stratified)."""
+    x_train, x_test, y_train, y_test = train_test_split(
+        features,
+        labels,
+        test_size=test_size,
+        random_state=random_seed,
+        stratify=labels,
+    )
+    logger.info("Split data: %d train rows, %d test rows", len(x_train), len(x_test))
+    return x_train, x_test, y_train, y_test
+
+
+def load_samples_from_csv(csv_path: Path) -> pd.DataFrame:
+    """Read new samples to predict from a CSV file (one row per sample)."""
+    if not csv_path.exists():
+        raise FileNotFoundError(f"Input file not found: {csv_path}")
+    samples = pd.read_csv(csv_path)
+    logger.info("Loaded %d sample(s) from %s", len(samples), csv_path)
+    return samples

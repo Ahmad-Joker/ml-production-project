@@ -1,0 +1,60 @@
+"""Application entry point.
+
+Usage:
+    uv run python run.py train
+    uv run python run.py predict
+    uv run python run.py predict --input data/sample_input.csv
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+from production_app.config import load_settings
+from production_app.logging_config import get_logger, setup_logging
+from production_app.main import run_prediction, run_training
+from production_app.model_service import InvalidInputError, ModelNotFoundError
+
+logger = get_logger("run")
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Read the command line: which workflow to run and its options."""
+    parser = argparse.ArgumentParser(description="Breast cancer classifier")
+    subcommands = parser.add_subparsers(dest="command", required=True)
+
+    subcommands.add_parser("train", help="Train, evaluate and save the pipeline")
+
+    predict_parser = subcommands.add_parser(
+        "predict", help="Load the saved pipeline and predict"
+    )
+    predict_parser.add_argument(
+        "--input", type=Path, help="CSV file with samples (default: test-set rows)"
+    )
+    predict_parser.add_argument(
+        "--n-samples", type=int, default=5, help="Demo rows when no --input is given"
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the chosen workflow. Returns 0 on success, 1 on an expected failure."""
+    args = parse_args(argv)
+    settings = load_settings()
+    setup_logging(settings.log_level)
+
+    try:
+        if args.command == "train":
+            run_training(settings)
+        else:
+            run_prediction(settings, args.input, args.n_samples)
+    except (ModelNotFoundError, InvalidInputError, FileNotFoundError) as error:
+        # Expected problems: log a clear message instead of a long traceback.
+        # Any other (unexpected) error is not caught, so it is never hidden.
+        logger.error("%s", error)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

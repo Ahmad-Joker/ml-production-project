@@ -1,0 +1,65 @@
+"""Small tests for the most important behaviour of the application."""
+
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from production_app.data import CLASS_NAMES, load_dataset, split_data
+from production_app.model_service import (
+    InvalidInputError,
+    ModelNotFoundError,
+    load_model,
+    predict,
+    save_model,
+)
+from production_app.training import build_pipeline, train_pipeline
+
+
+@pytest.fixture(scope="module")
+def split() -> tuple[pd.DataFrame, pd.DataFrame, pd.Series, pd.Series]:
+    features, labels = load_dataset()
+    return split_data(features, labels, test_size=0.2, random_seed=42)
+
+
+@pytest.fixture(scope="module")
+def fitted_pipeline(split):
+    x_train, _, y_train, _ = split
+    return train_pipeline(
+        build_pipeline(random_seed=42, max_iter=1000), x_train, y_train
+    )
+
+
+def test_split_is_stratified_and_disjoint(split) -> None:
+    x_train, x_test, y_train, y_test = split
+    assert len(x_train) + len(x_test) == 569
+    assert set(x_train.index).isdisjoint(x_test.index)
+    assert abs(y_train.mean() - y_test.mean()) < 0.02
+
+
+def test_scaler_learns_from_training_data_only(split, fitted_pipeline) -> None:
+    x_train, _, _, _ = split
+    scaler = fitted_pipeline.named_steps["preprocessing"].named_steps["scaler"]
+    assert scaler.mean_ == pytest.approx(x_train.mean().to_numpy())
+
+
+def test_saved_model_predicts_same_as_original(
+    tmp_path: Path, split, fitted_pipeline
+) -> None:
+    _, x_test, _, _ = split
+    model_path = save_model(fitted_pipeline, tmp_path / "model.joblib")
+    reloaded = load_model(model_path)
+    assert (reloaded.predict(x_test) == fitted_pipeline.predict(x_test)).all()
+
+
+def test_missing_model_raises_clear_error(tmp_path: Path) -> None:
+    with pytest.raises(ModelNotFoundError):
+        load_model(tmp_path / "does_not_exist.joblib")
+
+
+def test_invalid_input_is_rejected(split, fitted_pipeline) -> None:
+    _, x_test, _, _ = split
+    with pytest.raises(InvalidInputError):
+        predict(fitted_pipeline, x_test.drop(columns=["mean radius"]), CLASS_NAMES)
+    with pytest.raises(InvalidInputError):
+        predict(fitted_pipeline, x_test.head(0), CLASS_NAMES)

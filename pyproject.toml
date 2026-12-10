@@ -1,0 +1,36 @@
+[project]
+name = "ml-production-project"
+version = "0.1.0"
+description = "Breast cancer classification: from notebook experiments to a clean, reproducible Python application."
+requires-python = ">=3.13"
+dependencies = [
+    "joblib>=1.6.0",
+    "pandas>=3.1.2",
+    "python-dotenv>=1.2.4",
+    "scikit-learn>=1.10.0",
+]
+
+[tool.uv]
+package = false
+
+[tool.black]
+line-length = 88
+target-version = ["py313"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[dependency-groups]
+dev = [
+    "black>=26.12.0",
+    "ipykernel>=7.4.0",
+    "nbclient>=0.11.0",
+    "nbformat>=5.11.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]

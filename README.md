@@ -79,9 +79,9 @@ ml-production-project/
 |   |-- evaluation.py          # accuracy, precision, recall, F1, confusion matrix
 |   |-- model_service.py       # save / load with joblib, validate input, predict
 |   `-- main.py                # runs the training and prediction workflows
-|-- models/                    # saved pipeline goes here (created by training)
+|-- models/                    # saved pipeline + held-out test rows (created by training)
 |-- data/sample_input.csv      # 3 example rows for trying prediction from a CSV
-|-- tests/test_pipeline.py     # small pytest checks
+|-- tests/                     # small pytest checks (pipeline, inputs, config, CLI)
 |-- run.py                     # command line entry point (train / predict)
 |-- .env.example               # documented settings with safe example values
 |-- .gitignore
@@ -91,7 +91,8 @@ ml-production-project/
 `-- README.md
 ```
 
-The trained model file is not committed to Git; it is recreated by running training.
+The trained model and the held-out rows file are not committed to Git; running training
+recreates both.
 
 ## Installation and execution guide
 
@@ -109,17 +110,18 @@ The trained model file is not committed to Git; it is recreated by running train
 ### 2. Get the code
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/Ahmad-Joker/ml-production-project.git
 cd ml-production-project
 ```
 
 ### 3. Create the virtual environment and install dependencies
 
 ```bash
-uv sync
+uv sync --locked
 ```
 
 This creates `.venv/` and installs the exact versions from `uv.lock`
+(`--locked` stops with an error instead of silently changing the lock file)
 (runtime packages plus the dev tools: Ruff, Black, pre-commit, pytest, Jupyter kernel).
 In VS Code, choose the interpreter `.venv` (Ctrl+Shift+P -> "Python: Select Interpreter").
 
@@ -135,13 +137,16 @@ copy .env.example .env        # Windows cmd / PowerShell
 | Variable | Meaning | Default |
 |---|---|---|
 | `APP_ENV` | environment name, shown in the logs | `development` |
-| `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR` | `INFO` |
+| `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
 | `MODEL_PATH` | where the pipeline is saved/loaded | `models/breast_cancer_pipeline.joblib` |
-| `TEST_SIZE` | share of data used for testing (0-1) | `0.2` |
-| `RANDOM_SEED` | seed for a reproducible split/model | `42` |
-| `MAX_ITER` | max iterations of Logistic Regression | `1000` |
+| `TEST_SIZE` | share of data used for testing (between 0 and 1) | `0.2` |
+| `RANDOM_SEED` | seed for a reproducible split/model (0 or more) | `42` |
+| `MAX_ITER` | max iterations of Logistic Regression (1 or more) | `1000` |
 
 If there is no `.env` file, these defaults are used. There are no secrets in this project.
+Every value is checked when the app starts. An invalid value (for example `TEST_SIZE=abc`)
+stops the app with one clear line such as
+`Configuration error: TEST_SIZE must be a number, got 'abc'` and exit code 1.
 
 ### 5. Train the model
 
@@ -151,23 +156,45 @@ uv run python run.py train
 
 This loads and inspects the data, splits it, fits the pipeline, logs the evaluation
 metrics, and saves the fitted pipeline to `models/breast_cancer_pipeline.joblib`.
+It also saves the held-out test rows to `models/breast_cancer_pipeline_holdout.csv`,
+so later demo predictions always use rows this model never trained on, even if
+`TEST_SIZE` or `RANDOM_SEED` are changed afterwards.
 
 ### 6. Predict with the saved model (no retraining)
 
 ```bash
-# predict 5 rows from the held-out test set (default)
+# predict 5 rows from the saved held-out test set (default)
 uv run python run.py predict
 
-# choose how many demo rows
+# choose how many demo rows (must be 1 or more)
 uv run python run.py predict --n-samples 10
 
 # predict rows from your own CSV file (it must contain the 30 feature columns)
 uv run python run.py predict --input data/sample_input.csv
 ```
 
-If you run `predict` before `train`, the app logs a clear error
-("No saved model ... Run training first") and exits with code 1.
-Missing or non-numeric feature columns in a CSV are also reported clearly.
+The results are printed as a table (shown at any `LOG_LEVEL`); the `row_id` is the
+row's number in the original dataset:
+
+```
+       prediction  probability
+row_id
+256     malignant       1.0000
+428        benign       1.0000
+501     malignant       0.9936
+363        benign       0.5335
+564     malignant       1.0000
+```
+
+Expected problems are reported with one clear error line and exit code 1:
+
+- running `predict` before `train` ("No saved model ... Run training first")
+- a CSV file that does not exist, is empty, or is not valid CSV
+- a CSV that is missing feature columns, has non-numeric values, or contains
+  infinite values (`inf` / `-inf`)
+
+Empty cells (missing values) are allowed: the pipeline fills them with the median
+learned from the training data. `--n-samples` must be a whole number of 1 or more.
 
 ### 7. Run the notebook (optional)
 
@@ -189,8 +216,10 @@ uv run pre-commit run --all-files     # run all hooks now
 
 - **Configuration:** no runtime choice is hardcoded; everything goes through `config.py`.
 - **Logging:** dataset loading, training start/end, metrics, save/load, every prediction
-  and every expected failure are logged (no `print()`).
-- **Exceptions:** expected problems (missing model, missing input file, invalid input)
-  are caught in `run.py` and logged; unexpected errors are not hidden.
+  and every expected failure are logged. The only `print()` is the final prediction
+  table, because that is the program's output rather than an operational event.
+- **Exceptions:** expected problems (invalid configuration, missing model, missing or
+  broken input file, invalid input) are caught in `run.py` and logged as one line;
+  unexpected errors are not caught, so real bugs are never hidden.
 - **Serialization:** the complete fitted pipeline (preprocessing + model) is saved with
   joblib, and prediction loads that same file.

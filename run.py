@@ -10,7 +10,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from production_app.config import load_settings
+from production_app.config import ConfigError, load_settings
 from production_app.logging_config import get_logger, setup_logging
 from production_app.main import run_prediction, run_training
 from production_app.model_service import InvalidInputError, ModelNotFoundError
@@ -40,7 +40,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     """Run the chosen workflow. Returns 0 on success, 1 on an expected failure."""
     args = parse_args(argv)
-    settings = load_settings()
+    try:
+        settings = load_settings()
+    except ConfigError as error:
+        # A bad value in .env: show one clear line, not a traceback.
+        setup_logging("INFO")
+        logger.error("Configuration error: %s", error)
+        return 1
     setup_logging(settings.log_level)
 
     try:

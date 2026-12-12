@@ -26,6 +26,11 @@ class Settings:
     random_seed: int
     max_iter: int
 
+    @property
+    def holdout_path(self) -> Path:
+        """CSV of the held-out test rows, saved next to the model by training."""
+        return self.model_path.with_name(f"{self.model_path.stem}_holdout.csv")
+
 
 def _resolve_path(raw_path: str) -> Path:
     """Turn a relative path into an absolute path inside the project folder."""

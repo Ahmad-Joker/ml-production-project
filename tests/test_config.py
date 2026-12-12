@@ -51,3 +51,14 @@ def test_invalid_n_samples_is_rejected(bad_value: str) -> None:
 
 def test_valid_n_samples_is_accepted() -> None:
     assert parse_args(["predict", "--n-samples", "3"]).n_samples == 3
+
+
+def test_prediction_results_are_printed_at_any_log_level(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, capsys: pytest.CaptureFixture
+) -> None:
+    monkeypatch.setenv("MODEL_PATH", str(tmp_path / "model.joblib"))
+    assert main(["train"]) == 0
+    monkeypatch.setenv("LOG_LEVEL", "ERROR")
+    assert main(["predict", "--n-samples", "2"]) == 0
+    printed = capsys.readouterr().out
+    assert "prediction" in printed and "probability" in printed

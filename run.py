@@ -67,7 +67,10 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "train":
             run_training(settings)
         else:
-            run_prediction(settings, args.input, args.n_samples)
+            results = run_prediction(settings, args.input, args.n_samples)
+            # The results are the program's output, not a log event, so they are
+            # printed: they stay visible whatever LOG_LEVEL is set to.
+            print(results.to_string())
     except (ModelNotFoundError, InvalidInputError, FileNotFoundError) as error:
         # Expected problems: log a clear message instead of a long traceback.
         # Any other (unexpected) error is not caught, so it is never hidden.

@@ -1,17 +1,20 @@
 """Small tests for the most important behaviour of the application."""
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from production_app.config import load_settings
 from production_app.data import (
     CLASS_NAMES,
     load_dataset,
     load_samples_from_csv,
     split_data,
 )
+from production_app.main import run_prediction, run_training
 from production_app.model_service import (
     InvalidInputError,
     ModelNotFoundError,
@@ -109,3 +112,19 @@ def test_csv_with_only_a_header_is_rejected(
     x_test.head(0).to_csv(csv_path, index=False)
     with pytest.raises(InvalidInputError, match="empty"):
         predict(fitted_pipeline, load_samples_from_csv(csv_path), CLASS_NAMES)
+
+
+def test_demo_uses_saved_holdout_even_if_settings_change(tmp_path: Path) -> None:
+    settings = replace(load_settings(), model_path=tmp_path / "model.joblib")
+    run_training(settings)
+    features, labels = load_dataset()
+    x_train, x_test, _, _ = split_data(
+        features, labels, settings.test_size, settings.random_seed
+    )
+
+    # Change the split settings after training, then ask for every demo row.
+    changed = replace(settings, test_size=0.5, random_seed=7)
+    results = run_prediction(changed, n_samples=1000)
+
+    assert set(results.index) == set(x_test.index)  # same rows as at training
+    assert set(results.index).isdisjoint(x_train.index)  # never trained on

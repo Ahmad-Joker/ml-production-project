@@ -70,3 +70,24 @@ def load_samples_from_csv(csv_path: Path) -> pd.DataFrame:
         ) from None
     logger.info("Loaded %d sample(s) from %s", len(samples), csv_path)
     return samples
+
+
+def save_holdout_samples(x_test: pd.DataFrame, holdout_path: Path) -> None:
+    """Save the test rows next to the model, keeping their original row ids.
+
+    Demo predictions read this file, so they always use rows the saved model
+    never trained on, even if TEST_SIZE or RANDOM_SEED change later.
+    """
+    holdout_path.parent.mkdir(parents=True, exist_ok=True)
+    x_test.to_csv(holdout_path, index_label="row_id")
+    logger.info("Saved %d held-out sample(s) to %s", len(x_test), holdout_path)
+
+
+def load_holdout_samples(holdout_path: Path, n_samples: int) -> pd.DataFrame:
+    """Read the first n held-out test rows that training saved."""
+    if not holdout_path.exists():
+        raise FileNotFoundError(
+            f"No held-out samples at {holdout_path}. Run training first: "
+            "uv run python run.py train"
+        )
+    return load_samples_from_csv(holdout_path).set_index("row_id").head(n_samples)

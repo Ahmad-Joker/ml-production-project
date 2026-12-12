@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import joblib
+import numpy as np
 import pandas as pd
 from sklearn.pipeline import Pipeline
 
@@ -40,13 +41,14 @@ def load_model(model_path: Path) -> Pipeline:
 
 
 def validate_input(samples: pd.DataFrame, expected_features: list[str]) -> pd.DataFrame:
-    """Check that the samples have every expected feature and only numeric values."""
+    """Check the samples have every expected feature, numeric and not infinite."""
     if samples.empty:
         raise InvalidInputError("Prediction input is empty.")
 
     missing = [name for name in expected_features if name not in samples.columns]
     if missing:
-        raise InvalidInputError(f"Missing {len(missing)} feature(s): {missing}")
+        shown = ", ".join(missing[:5]) + (", ..." if len(missing) > 5 else "")
+        raise InvalidInputError(f"Missing {len(missing)} feature(s): {shown}")
 
     selected = samples[expected_features]  # same columns, same order as training
     non_numeric = [
@@ -56,6 +58,12 @@ def validate_input(samples: pd.DataFrame, expected_features: list[str]) -> pd.Da
     ]
     if non_numeric:
         raise InvalidInputError(f"Feature(s) must be numeric: {non_numeric}")
+
+    # Missing values (NaN) are allowed: the pipeline fills them with the median.
+    # Infinite values are not: they would break the scaler and the model.
+    infinite = [name for name in expected_features if np.isinf(selected[name]).any()]
+    if infinite:
+        raise InvalidInputError(f"Feature(s) contain infinite values: {infinite}")
     return selected
 
 

@@ -3,7 +3,7 @@
 import pytest
 
 from production_app.config import ConfigError, load_settings
-from run import main
+from run import main, parse_args
 
 
 def test_default_settings_are_valid() -> None:
@@ -40,3 +40,14 @@ def test_invalid_setting_gives_clean_exit(
     monkeypatch.setenv("TEST_SIZE", "abc")
     assert main(["train"]) == 1  # no traceback, just exit code 1
     assert "Configuration error: TEST_SIZE must be a number" in caplog.text
+
+
+@pytest.mark.parametrize("bad_value", ["0", "-3", "five"])
+def test_invalid_n_samples_is_rejected(bad_value: str) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        parse_args(["predict", "--n-samples", bad_value])
+    assert exit_info.value.code == 2  # argparse's exit code for bad arguments
+
+
+def test_valid_n_samples_is_accepted() -> None:
+    assert parse_args(["predict", "--n-samples", "3"]).n_samples == 3

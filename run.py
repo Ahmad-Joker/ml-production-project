@@ -18,6 +18,17 @@ from production_app.model_service import InvalidInputError, ModelNotFoundError
 logger = get_logger("run")
 
 
+def positive_int(text: str) -> int:
+    """argparse type: accept only whole numbers of 1 or more."""
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be 1 or more, got {value}")
+    return value
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Read the command line: which workflow to run and its options."""
     parser = argparse.ArgumentParser(description="Breast cancer classifier")
@@ -32,7 +43,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--input", type=Path, help="CSV file with samples (default: test-set rows)"
     )
     predict_parser.add_argument(
-        "--n-samples", type=int, default=5, help="Demo rows when no --input is given"
+        "--n-samples",
+        type=positive_int,
+        default=5,
+        help="Demo rows when no --input is given (1 or more)",
     )
     return parser.parse_args(argv)
 

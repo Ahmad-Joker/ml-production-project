@@ -2,10 +2,16 @@
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 
-from production_app.data import CLASS_NAMES, load_dataset, split_data
+from production_app.data import (
+    CLASS_NAMES,
+    load_dataset,
+    load_samples_from_csv,
+    split_data,
+)
 from production_app.model_service import (
     InvalidInputError,
     ModelNotFoundError,
@@ -63,3 +69,43 @@ def test_invalid_input_is_rejected(split, fitted_pipeline) -> None:
         predict(fitted_pipeline, x_test.drop(columns=["mean radius"]), CLASS_NAMES)
     with pytest.raises(InvalidInputError):
         predict(fitted_pipeline, x_test.head(0), CLASS_NAMES)
+
+
+@pytest.mark.parametrize("bad_value", [np.inf, -np.inf])
+def test_infinite_values_are_rejected(split, fitted_pipeline, bad_value) -> None:
+    _, x_test, _, _ = split
+    samples = x_test.head(3).copy()
+    samples.iloc[0, 0] = bad_value
+    with pytest.raises(InvalidInputError, match="infinite"):
+        predict(fitted_pipeline, samples, CLASS_NAMES)
+
+
+def test_missing_values_are_still_imputed(split, fitted_pipeline) -> None:
+    _, x_test, _, _ = split
+    samples = x_test.head(3).copy()
+    samples.iloc[0, 0] = np.nan  # the median imputer fills this in
+    assert len(predict(fitted_pipeline, samples, CLASS_NAMES)) == 3
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "",  # completely empty file
+        "a,b\n1,2\n3,4,5,6,7\n",  # a later row has too many values
+    ],
+)
+def test_empty_or_malformed_csv_is_rejected(tmp_path: Path, content: str) -> None:
+    csv_path = tmp_path / "input.csv"
+    csv_path.write_text(content)
+    with pytest.raises(InvalidInputError):
+        load_samples_from_csv(csv_path)
+
+
+def test_csv_with_only_a_header_is_rejected(
+    tmp_path: Path, split, fitted_pipeline
+) -> None:
+    _, x_test, _, _ = split
+    csv_path = tmp_path / "input.csv"
+    x_test.head(0).to_csv(csv_path, index=False)
+    with pytest.raises(InvalidInputError, match="empty"):
+        predict(fitted_pipeline, load_samples_from_csv(csv_path), CLASS_NAMES)

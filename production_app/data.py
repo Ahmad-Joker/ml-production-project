@@ -7,6 +7,7 @@ from sklearn.datasets import load_breast_cancer
 from sklearn.model_selection import train_test_split
 
 from production_app.logging_config import get_logger
+from production_app.model_service import InvalidInputError
 
 logger = get_logger(__name__)
 
@@ -59,6 +60,13 @@ def load_samples_from_csv(csv_path: Path) -> pd.DataFrame:
     """Read new samples to predict from a CSV file (one row per sample)."""
     if not csv_path.exists():
         raise FileNotFoundError(f"Input file not found: {csv_path}")
-    samples = pd.read_csv(csv_path)
+    try:
+        samples = pd.read_csv(csv_path)
+    except pd.errors.EmptyDataError:
+        raise InvalidInputError(f"Input file is empty: {csv_path}") from None
+    except (pd.errors.ParserError, UnicodeDecodeError) as error:
+        raise InvalidInputError(
+            f"Input file is not a valid CSV: {csv_path} ({str(error).strip()})"
+        ) from None
     logger.info("Loaded %d sample(s) from %s", len(samples), csv_path)
     return samples

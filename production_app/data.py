@@ -11,8 +11,11 @@ from production_app.model_service import InvalidInputError
 
 logger = get_logger(__name__)
 
+# Both lists come straight from the dataset, so they always match training.
 # In this dataset: 0 = malignant, 1 = benign
 CLASS_NAMES: list[str] = [str(name) for name in load_breast_cancer().target_names]
+# The 30 feature names, in the exact order the model was trained on
+FEATURE_NAMES: list[str] = [str(name) for name in load_breast_cancer().feature_names]
 
 
 def load_dataset() -> tuple[pd.DataFrame, pd.Series]:

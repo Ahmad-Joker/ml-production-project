@@ -1,0 +1,16 @@
+{
+  "method": "SelectKBest(f_classif)",
+  "k": 10,
+  "features": [
+    "mean radius",
+    "mean perimeter",
+    "mean area",
+    "mean concavity",
+    "mean concave points",
+    "worst radius",
+    "worst perimeter",
+    "worst area",
+    "worst concavity",
+    "worst concave points"
+  ]
+}

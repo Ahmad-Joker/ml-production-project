@@ -7,6 +7,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+# Ordered list of the model's input features, written by training (tracked in Git)
+SELECTED_FEATURES_FILE = PROJECT_ROOT / "production_app" / "selected_features.json"
+DEFAULT_API_URL = "http://127.0.0.1:8000"
 VALID_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
 MAX_RANDOM_SEED = 2**32 - 1  # the largest seed scikit-learn accepts
 
@@ -25,6 +28,7 @@ class Settings:
     test_size: float
     random_seed: int
     max_iter: int
+    selected_features_path: Path  # where training writes the feature list
 
     @property
     def holdout_path(self) -> Path:
@@ -91,4 +95,11 @@ def load_settings() -> Settings:
         test_size=test_size,
         random_seed=random_seed,
         max_iter=max_iter,
+        selected_features_path=SELECTED_FEATURES_FILE,
     )
+
+
+def load_api_url() -> str:
+    """URL of the FastAPI service, used by the Streamlit app (API_URL setting)."""
+    load_dotenv(PROJECT_ROOT / ".env")
+    return os.getenv("API_URL", DEFAULT_API_URL).strip().rstrip("/")

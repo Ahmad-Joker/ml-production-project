@@ -5,15 +5,16 @@ Start it with:  uv run uvicorn production_app.api:app --host 127.0.0.1 --port 80
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sklearn.pipeline import Pipeline
 
 from production_app.config import Settings, load_settings
-from production_app.data import CLASS_NAMES, FEATURE_NAMES
+from production_app.data import CLASS_NAMES
 from production_app.logging_config import get_logger, setup_logging
 from production_app.model_service import (
     ModelLoadError,
@@ -22,6 +23,8 @@ from production_app.model_service import (
     predict_one,
 )
 from production_app.schemas import (
+    EXAMPLE_FEATURES,
+    INPUT_FEATURES,
     ErrorResponse,
     HealthResponse,
     PredictionRequest,
@@ -29,6 +32,14 @@ from production_app.schemas import (
 )
 
 logger = get_logger(__name__)
+
+# Real public example (dataset row 0), keys in the model's feature order
+PREDICT_EXAMPLE = {
+    "dataset_row_0": {
+        "summary": "Dataset row 0 (selected features)",
+        "value": {"features": EXAMPLE_FEATURES},
+    }
+}
 
 MODEL_UNAVAILABLE = (
     "The model is not available. Train it with 'uv run python run.py train' "
@@ -43,6 +54,8 @@ class ModelHolder:
     been run yet), get() tries again on the next request, so the API becomes
     healthy as soon as the model file exists, without a restart. Once a model
     is loaded it is kept; after retraining, restart the server to use the new one.
+    A model whose input features differ from selected_features.json (e.g. an
+    old 30-feature model) is refused and reported as unavailable (503).
     """
 
     def __init__(self, settings: Settings) -> None:
@@ -54,7 +67,7 @@ class ModelHolder:
         if self.pipeline is None:
             try:
                 self.pipeline = load_checked_model(
-                    self.settings.model_path, FEATURE_NAMES, CLASS_NAMES
+                    self.settings.model_path, INPUT_FEATURES, CLASS_NAMES
                 )
             except (ModelNotFoundError, ModelLoadError) as error:
                 # Full details (path, original error) go to the server log only.
@@ -75,9 +88,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="Breast Cancer Classifier API",
-    description="Serves the saved Task 01 scikit-learn pipeline. "
-    "Send all 30 features to POST /predict.",
-    version="0.2.0",
+    description="Serves the saved reduced-feature scikit-learn pipeline. Send the "
+    f"{len(INPUT_FEATURES)} selected features to POST /predict. "
+    "Educational project, not a medical device.",
+    version="0.3.0",
     lifespan=lifespan,
 )
 
@@ -115,7 +129,10 @@ def health(request: Request) -> JSONResponse:
     response_model=PredictionResponse,
     responses={503: {"model": ErrorResponse}},
 )
-def predict(request: Request, body: PredictionRequest) -> PredictionResponse:
+def predict(
+    request: Request,
+    body: Annotated[PredictionRequest, Body(openapi_examples=PREDICT_EXAMPLE)],
+) -> PredictionResponse:
     """Predict one observation with the saved pipeline (no training here)."""
     pipeline = request.app.state.models.get()
     if pipeline is None:

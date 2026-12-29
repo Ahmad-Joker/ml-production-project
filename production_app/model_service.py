@@ -63,7 +63,11 @@ def load_checked_model(
     if not (hasattr(pipeline, "predict") and hasattr(pipeline, "predict_proba")):
         raise ModelLoadError("The saved object cannot predict probabilities.")
     if list(getattr(pipeline, "feature_names_in_", [])) != expected_features:
-        raise ModelLoadError("The saved model expects different input features.")
+        # e.g. an old 30-feature model next to a new 10-name list: never mix them
+        raise ModelLoadError(
+            "The saved model expects different input features than "
+            "selected_features.json. Retrain it with: uv run python run.py train"
+        )
     if len(getattr(pipeline, "classes_", [])) != len(class_names):
         raise ModelLoadError("The saved model has a different number of classes.")
     return pipeline

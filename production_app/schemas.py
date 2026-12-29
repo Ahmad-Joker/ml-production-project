@@ -5,7 +5,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, create_model
 from sklearn.datasets import load_breast_cancer
 
-from production_app.data import FEATURE_NAMES
+from production_app.feature_selection import load_selected_features
+
+# The model's input features, in training order, from the tracked JSON file.
+# Only these are accepted; the 20 removed features are rejected as extras.
+INPUT_FEATURES: list[str] = load_selected_features()
 
 # Policy for every feature value:
 # - it must be a JSON number (int or float); strict=True rejects strings such as
@@ -13,8 +17,12 @@ from production_app.data import FEATURE_NAMES
 # - NaN and Infinity are rejected (allow_inf_nan=False).
 FeatureValue = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 
-# A real row from the dataset, used as the example in Swagger UI (/docs)
-_EXAMPLE_ROW = load_breast_cancer(as_frame=True).data.iloc[0].to_dict()
+# A real public row from the dataset (row 0), reduced to the selected features.
+# Used as the example in Swagger UI (/docs) and as the Streamlit sample values.
+_FIRST_ROW = load_breast_cancer(as_frame=True).data.iloc[0]
+EXAMPLE_FEATURES: dict[str, float] = {
+    name: float(_FIRST_ROW[name]) for name in INPUT_FEATURES
+}
 
 
 def _python_name(feature_name: str) -> str:
@@ -22,23 +30,25 @@ def _python_name(feature_name: str) -> str:
     return feature_name.replace(" ", "_")
 
 
-# Build the Features model from the 30 feature names instead of typing 30 fields
-# by hand. Each field uses the real name (with spaces) as its JSON key (alias),
-# is required, and extra or misspelled keys are rejected (extra="forbid").
+# Build the Features model from the selected feature names instead of typing
+# every field by hand. Each field uses the real name (with spaces) as its JSON
+# key (alias), is required, and extra, removed or misspelled keys are rejected
+# (extra="forbid").
 Features = create_model(
     "Features",
     __config__=ConfigDict(extra="forbid"),
-    **{_python_name(name): (FeatureValue, Field(alias=name)) for name in FEATURE_NAMES},
+    **{
+        _python_name(name): (FeatureValue, Field(alias=name)) for name in INPUT_FEATURES
+    },
 )
 
 
 class PredictionRequest(BaseModel):
-    """One observation: all 30 features, each exactly once."""
+    """One observation: every selected feature, each exactly once."""
 
-    model_config = ConfigDict(
-        extra="forbid",
-        json_schema_extra={"examples": [{"features": _EXAMPLE_ROW}]},
-    )
+    # The Swagger example is set on the endpoint (api.py, openapi_examples),
+    # because Pydantic would sort its keys alphabetically here.
+    model_config = ConfigDict(extra="forbid")
 
     features: Features  # type: ignore[valid-type]
 

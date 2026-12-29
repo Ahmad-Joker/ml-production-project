@@ -14,6 +14,8 @@ dependencies = [
 
 [tool.uv]
 package = false
+# "uv sync" installs the dev tools and the Streamlit UI; the Docker image skips both
+default-groups = ["dev", "ui"]
 
 [tool.black]
 line-length = 88
@@ -29,12 +31,17 @@ select = ["E", "F", "I", "B", "UP"]
 [dependency-groups]
 dev = [
     "black>=26.12.0",
+    "httpx2>=2.18.4",
     "ipykernel>=7.4.0",
     "nbclient>=0.11.0",
     "nbformat>=5.11.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.6",
+]
+ui = [
+    "requests>=2.34.2",
+    "streamlit>=1.69.0",
 ]
 
 [tool.pytest.ini_options]

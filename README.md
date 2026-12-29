@@ -1,426 +1,479 @@
-# Breast Cancer Classifier: From Notebook to Production Python
+# Breast Cancer Classifier: from notebook to a served, containerized model
 
-## Project goal
+An educational machine learning project built in three steps for the Route
+Production AI Engineering track. **It is not a medical device and gives no medical
+advice.**
 
-The goal of this project is to show how a machine learning experiment grows into a clean,
-reproducible Python application. I first explored the data and tried every step in a
-Jupyter notebook, and then moved the tested logic into small Python modules with
-configuration, logging, error handling, tests and code-quality checks.
+| Task | What it added |
+|---|---|
+| **01** | Notebook experiments moved into a clean Python package: config, logging, CLI `train` / `predict`, tests, Ruff / Black / pre-commit |
+| **02** | A FastAPI service (`GET /health`, `POST /predict`) with strict Pydantic validation, serving the saved model |
+| **03** | Feature selection (30 -> 10 features, compared with the 30-feature baseline), a Streamlit form that calls the API over HTTP, a Docker image for the API, and pytest tests for the model and the API |
 
-The focus is on **engineering and organization**, not on getting the highest accuracy.
+The focus is on **engineering**: clear workflows, no data leakage, one shared list
+of input features, and honest results. It is not about getting the highest accuracy.
 
-**Task 02** extends the same project with a FastAPI web API that serves the saved
-model; see [Task 02: serving the saved model with FastAPI](#task-02-serving-the-saved-model-with-fastapi).
+## Contents
 
-## Dataset
+- [Dataset and model](#dataset-and-model)
+- [How it works](#how-it-works)
+- [Feature selection (Task 03)](#feature-selection-task-03)
+- [Results: baseline vs selected features](#results-baseline-vs-selected-features)
+- [Folder structure](#folder-structure)
+- [Setup](#setup)
+- [Train and predict from the command line](#train-and-predict-from-the-command-line)
+- [Run the API](#run-the-api)
+- [Run the Streamlit app](#run-the-streamlit-app)
+- [Run the API in Docker](#run-the-api-in-docker)
+- [Tests and code quality](#tests-and-code-quality)
+- [Troubleshooting](#troubleshooting)
+- [Demo sequence](#demo-sequence)
+- [What was verified](#what-was-verified)
+- [Limitations](#limitations)
 
-**Breast Cancer Wisconsin (Diagnostic)**, which ships with scikit-learn
-(`sklearn.datasets.load_breast_cancer`), so nothing has to be downloaded.
+## Dataset and model
+
+**Breast Cancer Wisconsin (Diagnostic)**, shipped with scikit-learn
+(`sklearn.datasets.load_breast_cancer`), so nothing is downloaded.
 
 | Property | Value |
 |---|---|
 | Samples | 569 |
-| Features | 30 numeric measurements of cell nuclei (radius, texture, area, ...) |
+| Features | 30 numeric measurements of cell nuclei from an image of a breast mass sample (10 measurements x mean / standard error / worst). The dataset does not state units. |
 | Classes | `0 = malignant` (212), `1 = benign` (357) |
 | Missing values | none |
+| Split | stratified 80 / 20, seed 42 -> 455 training rows, 114 test rows |
 
-## ML pipeline
+**Model:** one scikit-learn `Pipeline` = median `SimpleImputer` -> `StandardScaler`
+-> `LogisticRegression` (`max_iter=1000`). Simple, fast and easy to explain; no tuning.
+
+## How it works
 
 ```
-Load data -> Inspect -> Split train/test (80/20, stratified)
-          -> Preprocess (median imputer + StandardScaler)
-          -> Fit Logistic Regression -> Evaluate on the test set
-          -> Save the fitted pipeline (joblib) -> Reload -> Predict
+TRAIN  (uv run python run.py train)
+  load data -> split train/test FIRST
+    -> baseline: fit the pipeline on all 30 columns -> evaluate   (comparison only)
+    -> SelectKBest(f_classif, k=10) fitted on the TRAINING rows only
+    -> final: fit the same pipeline on the 10 selected columns -> evaluate
+    -> save the final pipeline           models/breast_cancer_pipeline.joblib
+       save its held-out test rows       models/breast_cancer_pipeline_holdout.csv
+       save the ordered feature list     production_app/selected_features.json
+
+SERVE
+  Streamlit form --HTTP POST JSON--> FastAPI /predict --> Pydantic check (10 fields)
+    --> one-row DataFrame in training order --> saved pipeline --> JSON --> Streamlit
+
+RUN (Docker)
+  docker image (API code + feature list) + read-only mounted models/ folder
+    --> container serves /health, /docs, /predict on a mapped port
 ```
 
-The imputer, the scaler and the model are joined in one scikit-learn `Pipeline`.
-Because the whole pipeline is fitted with `fit(X_train, y_train)`, the scaler learns its
-means and standard deviations **from the training data only**, so no information from
-the test set leaks into training. The same fitted pipeline is saved, so prediction uses
-exactly the same preprocessing.
+**One list of input features.** `production_app/selected_features.json` is written by
+training and tracked in Git. Everything reads it through one function,
+`feature_selection.load_selected_features()`:
 
-## Model choice
+- the API schema (`schemas.py`) builds its 10 required fields from it;
+- the API (`api.py`) refuses a saved model whose `feature_names_in_` differ from it
+  (for example an old 30-feature model): `/health` and `/predict` then return 503;
+- the Streamlit form shows exactly these fields, in this order;
+- the tests check that the UI payload, the API schema, the list and the fitted model agree.
 
-**Logistic Regression.** It is simple, fast, easy to explain, and works very well on this
-dataset once the features are standardized. The assignment asks for a straightforward
-model without advanced tuning, so I kept the default settings (only `max_iter` is raised
-so the solver always converges).
+The saved pipeline contains **no selector**: it is fitted directly on the 10 selected
+columns, so serving never needs the 20 removed features.
 
-## Evaluation results
+## Feature selection (Task 03)
 
-Test set: 114 samples (20 %), random seed 42.
+### Three families of methods
 
-| Metric (macro average) | Score |
-|---|---|
-| Accuracy | 0.9825 |
-| Precision | 0.9812 |
-| Recall | 0.9812 |
-| F1 | 0.9812 |
+| | **Filter** | **Wrapper** | **Embedded** |
+|---|---|---|---|
+| How it works | Scores each feature with a statistic, independent of any model, and keeps the best | Trains a model on many feature subsets and keeps the subset that scores best | The model selects features while it trains (e.g. weights shrunk to zero) |
+| Example in scikit-learn | [`SelectKBest`](https://scikit-learn.org/stable/modules/generated/sklearn.feature_selection.SelectKBest.html) with the ANOVA F-test [`f_classif`](https://scikit-learn.org/stable/modules/generated/sklearn.feature_selection.f_classif.html) | [`RFE`](https://scikit-learn.org/stable/modules/generated/sklearn.feature_selection.RFE.html), [`SequentialFeatureSelector`](https://scikit-learn.org/stable/modules/generated/sklearn.feature_selection.SequentialFeatureSelector.html) | [`SelectFromModel`](https://scikit-learn.org/stable/modules/generated/sklearn.feature_selection.SelectFromModel.html) with an L1-penalized model or tree importances |
+| Strength | Very fast, simple, easy to explain | Accounts for how features work together for this model | One training run; selection fits the model |
+| Limitation | Looks at one feature at a time, so it can keep redundant (highly correlated) features and miss useful combinations | Slow (many fits); can overfit the selection; needs its own cross-validation | Depends on the model and its settings (e.g. penalty strength); harder to explain |
 
-Confusion matrix (rows = true class, columns = predicted class):
+Sources: scikit-learn user guide, [Feature selection](https://scikit-learn.org/stable/modules/feature_selection.html)
+(sections [univariate](https://scikit-learn.org/stable/modules/feature_selection.html#univariate-feature-selection),
+[recursive feature elimination](https://scikit-learn.org/stable/modules/feature_selection.html#recursive-feature-elimination),
+[SelectFromModel](https://scikit-learn.org/stable/modules/feature_selection.html#feature-selection-using-selectfrommodel),
+[sequential](https://scikit-learn.org/stable/modules/feature_selection.html#sequential-feature-selection)),
+and [Common pitfalls: data leakage](https://scikit-learn.org/stable/common_pitfalls.html#data-leakage).
 
-|  | predicted malignant | predicted benign |
+### Choice: Filter, `SelectKBest(f_classif, k=10)`
+
+- **Why a filter:** it is the simplest method to implement, run and explain, it adds
+  no extra model or tuning, and it fits this assignment's "keep it simple" rule.
+- **How `f_classif` works:** for each feature it compares the mean value of the
+  malignant group with the benign group, relative to the spread inside each group.
+  A large F score means the feature separates the classes well *on its own*.
+- **Why k = 10:** fixed as a design choice **before** looking at any test result, to
+  make the API and the form small (10 fields instead of 30). It was not tuned and is
+  not claimed to be optimal. The test set was never used to choose k or features.
+
+### No data leakage
+
+1. The data is split **first**; the test rows are put aside.
+2. The dataset has no missing values (checked and logged), so the F-test can be
+   computed directly; imputation stays inside the pipeline, learned from training rows.
+3. The selector is fitted on `X_train, y_train` **only**.
+4. The selected names are read from the selector's support mask, so they keep the
+   **original column order**; both `X_train` and `X_test` are sliced by that list.
+5. The final pipeline (imputer, scaler, model) is fitted on the reduced training data.
+6. Both models are evaluated on the **same 114 test rows**.
+
+A test (`tests/test_model.py`) checks that the selector's scores equal the F-test on
+the training rows and differ from the F-test on all rows.
+
+### Selected features (in model order)
+
+1. `mean radius`
+2. `mean perimeter`
+3. `mean area`
+4. `mean concavity`
+5. `mean concave points`
+6. `worst radius`
+7. `worst perimeter`
+8. `worst area`
+9. `worst concavity`
+10. `worst concave points`
+
+Highest F scores on the training rows: `worst concave points` 795.2,
+`worst perimeter` 719.6, `mean concave points` 703.4, `worst radius` 687.4, ...;
+the 10th kept feature, `worst concavity`, scored 365.7; the best removed one,
+`mean compactness`, scored 269.5. The removed 20 include every *texture*, *smoothness*,
+*symmetry* and *fractal dimension* feature and all *error* features.
+
+## Results: baseline vs selected features
+
+Same split (seed 42), same 114 test rows, same model settings. Produced by
+`uv run python run.py train` (it logs both models and a comparison table).
+
+| Metric | Baseline (30 features) | Selected (10 features) |
 |---|---|---|
-| **true malignant** | 41 | 1 |
-| **true benign** | 1 | 71 |
+| Accuracy | **0.9825** | 0.9474 |
+| Precision (macro) | **0.9812** | 0.9403 |
+| Recall (macro) | **0.9812** | 0.9484 |
+| F1 (macro) | **0.9812** | 0.9440 |
+| Malignant recall (class 0 as positive) | **0.9762** (41 / 42) | 0.9524 (40 / 42) |
 
-For comparison, always guessing "benign" would only reach about 0.63 accuracy.
+Confusion matrices (rows = true class, columns = predicted):
+
+| Baseline | pred. malignant | pred. benign | | Selected | pred. malignant | pred. benign |
+|---|---|---|---|---|---|---|
+| **true malignant** | 41 | 1 | | **true malignant** | 40 | 2 |
+| **true benign** | 1 | 71 | | **true benign** | 4 | 68 |
+
+**Honest reading:** the 10-feature model is **worse** on this test set: 6 errors instead
+of 2, including one more missed malignant case (the most serious error). The gain is a
+smaller, simpler input (10 values instead of 30) for the API and the form. A likely
+reason for the drop: the filter scores each feature alone, so it kept six strongly
+correlated *size* features (radius, perimeter and area, mean and worst; correlations
+0.94 to 0.998), which carry almost the same information, and removed every texture and
+smoothness feature, which add different information. With 114 test rows, one sample
+changes accuracy by about 0.009, so these numbers are only a rough estimate.
+
+The 30-feature baseline stays reproducible: every `run.py train` trains and evaluates
+it again before the final model. Only the 10-feature model is saved and served.
 
 ## Folder structure
 
 ```
 ml-production-project/
-|-- notebooks/
-|   `-- 01_exploration.ipynb   # Stage A: experiments and the validated baseline
-|-- production_app/            # Stage B: the real application (source of truth)
-|   |-- __init__.py            # marks the folder as a package
-|   |-- config.py              # reads settings from environment / .env
-|   |-- logging_config.py      # sets up logging once, gives loggers to modules
-|   |-- data.py                # loads, summarizes and splits the data; reads CSV input
-|   |-- preprocessing.py       # imputer + scaler (fitted only on training data)
-|   |-- training.py            # builds the model + pipeline and fits it
-|   |-- evaluation.py          # accuracy, precision, recall, F1, confusion matrix
-|   |-- model_service.py       # save / load with joblib, validate input, predict
-|   |-- main.py                # runs the training and prediction workflows
-|   |-- schemas.py             # Task 02: Pydantic request / response models
-|   `-- api.py                 # Task 02: FastAPI app (/health, /predict)
-|-- models/                    # saved pipeline + held-out test rows (created by training)
-|-- data/sample_input.csv      # 3 example rows for trying prediction from a CSV
-|-- tests/                     # small pytest checks (pipeline, inputs, config, CLI)
-|-- run.py                     # command line entry point (train / predict)
-|-- .env.example               # documented settings with safe example values
-|-- .gitignore
-|-- .pre-commit-config.yaml    # Ruff + Black + basic file checks
-|-- pyproject.toml             # dependencies and tool settings
-|-- uv.lock                    # exact versions for a reproducible environment
-`-- README.md
+|-- notebooks/01_exploration.ipynb   # Task 01 experiments (unchanged)
+|-- production_app/
+|   |-- config.py                # settings from environment / .env (+ API_URL for the UI)
+|   |-- logging_config.py        # logging set up once
+|   |-- data.py                  # load, summarize, split; CSV input; held-out rows
+|   |-- preprocessing.py         # median imputer + scaler
+|   |-- training.py              # Logistic Regression pipeline, fit
+|   |-- feature_selection.py     # Task 03: SelectKBest, save / load the feature list
+|   |-- selected_features.json   # Task 03: the ordered 10 input features (from training)
+|   |-- evaluation.py            # metrics, malignant recall, confusion matrix, comparison
+|   |-- model_service.py         # save / load / check the model, validate input, predict
+|   |-- main.py                  # training and prediction workflows
+|   |-- schemas.py               # Pydantic request / response models (10 fields)
+|   `-- api.py                   # FastAPI app: /health, /predict
+|-- streamlit_app.py             # Task 03: web form that calls the API over HTTP
+|-- run.py                       # CLI: train / predict
+|-- data/sample_input.csv            # 3 rows with all 30 columns (extra columns are ignored)
+|-- data/sample_input_selected.csv   # the same 3 rows with only the 10 selected columns
+|-- models/                      # created by training, not in Git
+|-- tests/
+|   |-- conftest.py              # keeps the tracked feature list safe during tests
+|   |-- test_model.py            # Task 03: selection, saved model, CLI
+|   |-- test_api.py              # Task 03: API (TestClient) and Streamlit HTTP helpers
+|   |-- test_pipeline.py         # Task 01: split, scaler, inputs, CSV, held-out rows
+|   `-- test_config.py           # Task 01: settings and CLI arguments
+|-- Dockerfile, .dockerignore    # Task 03: backend image
+|-- .env.example                 # documented settings
+|-- pyproject.toml, uv.lock      # dependencies (exact versions in uv.lock)
+`-- .pre-commit-config.yaml      # Ruff, Black, file checks
 ```
 
-The trained model and the held-out rows file are not committed to Git; running training
-recreates both.
+## Setup
 
-## Installation and execution guide
+**Prerequisites:** Git; [uv](https://docs.astral.sh/uv/) (Windows PowerShell:
+`powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`,
+or `pip install uv`); Docker Desktop for the Docker part. uv downloads Python 3.13
+itself if needed. VS Code with the Python extension is recommended.
 
-### 1. Prerequisites
-
-- **Git**
-- **uv** (Python package and project manager). Install it with one of:
-  - Windows (PowerShell): `powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"`
-  - macOS / Linux: `curl -LsSf https://astral.sh/uv/install.sh | sh`
-  - or, if you already have Python: `pip install uv`
-- **Python 3.13** - you do not need to install it yourself; uv downloads it automatically
-  if it is missing (the version is pinned in `.python-version`).
-- **VS Code** (recommended) with the Python and Jupyter extensions.
-
-### 2. Get the code
-
-```bash
+```powershell
 git clone https://github.com/Ahmad-Joker/ml-production-project.git
 cd ml-production-project
-```
-
-### 3. Create the virtual environment and install dependencies
-
-```bash
-uv sync --locked
-```
-
-This creates `.venv/` and installs the exact versions from `uv.lock`
-(`--locked` stops with an error instead of silently changing the lock file)
-(runtime packages plus the dev tools: Ruff, Black, pre-commit, pytest, Jupyter kernel).
-In VS Code, choose the interpreter `.venv` (Ctrl+Shift+P -> "Python: Select Interpreter").
-
-### 4. Configure environment variables
-
-Copy the example file and change values if you want to:
-
-```bash
-cp .env.example .env          # macOS / Linux / Git Bash
-copy .env.example .env        # Windows cmd / PowerShell
+uv sync --locked                 # .venv with exact versions: app, dev tools, Streamlit
+copy .env.example .env           # optional (macOS / Linux: cp)
 ```
 
 | Variable | Meaning | Default |
 |---|---|---|
-| `APP_ENV` | environment name, shown in the logs | `development` |
+| `APP_ENV` | environment name in the logs | `development` |
 | `LOG_LEVEL` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL` | `INFO` |
-| `MODEL_PATH` | where the pipeline is saved/loaded | `models/breast_cancer_pipeline.joblib` |
-| `TEST_SIZE` | share of data used for testing (between 0 and 1) | `0.2` |
-| `RANDOM_SEED` | seed for a reproducible split/model (0 or more) | `42` |
-| `MAX_ITER` | max iterations of Logistic Regression (1 or more) | `1000` |
+| `MODEL_PATH` | where the pipeline is saved / loaded | `models/breast_cancer_pipeline.joblib` |
+| `TEST_SIZE` | share of rows for testing (0 to 1) | `0.2` |
+| `RANDOM_SEED` | seed for split and model | `42` |
+| `MAX_ITER` | Logistic Regression iterations | `1000` |
+| `API_URL` | Streamlit only: where the API runs | `http://127.0.0.1:8000` |
 
-If there is no `.env` file, these defaults are used. There are no secrets in this project.
-Every value is checked when the app starts. An invalid value (for example `TEST_SIZE=abc`)
-stops the app with one clear line such as
-`Configuration error: TEST_SIZE must be a number, got 'abc'` and exit code 1.
+Without `.env` these defaults are used; there are no secrets. An invalid value (e.g.
+`TEST_SIZE=abc`) stops with one line such as
+`Configuration error: TEST_SIZE must be a number, got 'abc'`.
 
-### 5. Train the model
+## Train and predict from the command line
 
-```bash
+```powershell
 uv run python run.py train
 ```
 
-This loads and inspects the data, splits it, fits the pipeline, logs the evaluation
-metrics, and saves the fitted pipeline to `models/breast_cancer_pipeline.joblib`.
-It also saves the held-out test rows to `models/breast_cancer_pipeline_holdout.csv`,
-so later demo predictions always use rows this model never trained on, even if
-`TEST_SIZE` or `RANDOM_SEED` are changed afterwards.
+Trains and logs the baseline and the 10-feature model, then writes the model, its
+held-out test rows and `production_app/selected_features.json`. The model files are
+not in Git, so **run this once after cloning**. With the default settings the feature
+list it writes is identical to the tracked one. If you change the selection
+(`N_SELECTED_FEATURES`) or the split settings, the list changes: commit the new JSON
+and **restart the API and Streamlit**. A model and a list that do not match are never
+used together: the API reports 503 until they agree.
 
-### 6. Predict with the saved model (no retraining)
-
-```bash
-# predict 5 rows from the saved held-out test set (default)
-uv run python run.py predict
-
-# choose how many demo rows (must be 1 or more)
-uv run python run.py predict --n-samples 10
-
-# predict rows from your own CSV file (it must contain the 30 feature columns)
-uv run python run.py predict --input data/sample_input.csv
+```powershell
+uv run python run.py predict                    # 5 saved held-out test rows
+uv run python run.py predict --n-samples 10     # choose how many (1 or more)
+uv run python run.py predict --input data/sample_input_selected.csv   # 10-column CSV
+uv run python run.py predict --input data/sample_input.csv            # 30 columns: extra ones are ignored
 ```
 
-The results are printed as a table (shown at any `LOG_LEVEL`); the `row_id` is the
-row's number in the original dataset:
+Real output of `uv run python run.py predict` (`row_id` = row number in the dataset):
 
 ```
        prediction  probability
 row_id
 256     malignant       1.0000
-428        benign       1.0000
-501     malignant       0.9936
-363        benign       0.5335
+428        benign       0.9992
+501     malignant       0.6163
+363        benign       0.5112
 564     malignant       1.0000
 ```
 
-Expected problems are reported with one clear error line and exit code 1:
+Prediction never trains or refits. Clear one-line errors (exit code 1): predicting
+before training, a missing / empty / invalid CSV, missing selected columns,
+non-numeric or infinite values. Empty cells are filled with the training median.
 
-- running `predict` before `train` ("No saved model ... Run training first")
-- a CSV file that does not exist, is empty, or is not valid CSV
-- a CSV that is missing feature columns, has non-numeric values, or contains
-  infinite values (`inf` / `-inf`)
-
-Empty cells (missing values) are allowed: the pipeline fills them with the median
-learned from the training data. `--n-samples` must be a whole number of 1 or more.
-
-### 7. Run the notebook (optional)
-
-Open `notebooks/01_exploration.ipynb` in VS Code, select the `.venv` kernel, and run all
-cells. The notebook is only the experimentation record; the application does not depend
-on it.
-
-### 8. Tests and code quality
-
-```bash
-uv run pytest                         # run the tests
-uv run ruff check .                   # lint
-uv run black --check .                # formatting check
-uv run pre-commit install             # run the hooks automatically before each commit
-uv run pre-commit run --all-files     # run all hooks now
-```
-
-## Engineering notes
-
-- **Configuration:** no runtime choice is hardcoded; everything goes through `config.py`.
-- **Logging:** dataset loading, training start/end, metrics, save/load, every prediction
-  and every expected failure are logged. The only `print()` is the final prediction
-  table, because that is the program's output rather than an operational event.
-- **Exceptions:** expected problems (invalid configuration, missing model, missing or
-  broken input file, invalid input) are caught in `run.py` and logged as one line;
-  unexpected errors are not caught, so real bugs are never hidden.
-- **Serialization:** the complete fitted pipeline (preprocessing + model) is saved with
-  joblib, and prediction loads that same file.
-
----
-
-## Task 02: serving the saved model with FastAPI
-
-### What Task 02 adds to Task 01
-
-Task 01 trains the pipeline and predicts from the command line. Task 02 keeps all of
-that unchanged and adds a small **web API**, so other programs can send one
-observation as JSON over HTTP and get a prediction back.
-
-| New / changed file | What it does |
-|---|---|
-| `production_app/schemas.py` (new) | Pydantic models: the request (all 30 features) and the responses |
-| `production_app/api.py` (new) | FastAPI app with `GET /health` and `POST /predict` |
-| `production_app/model_service.py` (extended) | `load_checked_model()` loads and checks the saved pipeline; `predict_one()` predicts one observation by reusing the existing `predict()` |
-| `production_app/data.py` (extended) | `FEATURE_NAMES`: the 30 feature names in training order, taken from the dataset |
-| `pyproject.toml`, `uv.lock` | new dependencies: `fastapi` and `uvicorn` (the server that runs the app) |
-
-The API uses the **same saved pipeline**, settings (`MODEL_PATH` in `config.py`),
-feature names, feature order and class labels as Task 01. It never trains, refits or
-splits data during a request.
-
-### How a request flows through the API
-
-```
-HTTP/JSON request
-  -> FastAPI endpoint (api.py)
-  -> Pydantic validation (schemas.py): 30 features, numbers only, finite
-  -> one-row DataFrame in training feature order (model_service.predict_one)
-  -> saved fitted pipeline: imputer -> scaler -> Logistic Regression
-  -> JSON response {predicted_class, predicted_label, probability}
-```
-
-Because the saved object is the whole fitted pipeline, the API applies exactly the
-same preprocessing (median imputer and scaler learned on the training data) as
-training did.
-
-### Run the API (fresh clone, Windows PowerShell)
+## Run the API
 
 ```powershell
-git clone https://github.com/Ahmad-Joker/ml-production-project.git
-cd ml-production-project
-uv sync --locked
-copy .env.example .env               # optional: only if you want to change settings
-uv run python run.py train           # once: creates models/breast_cancer_pipeline.joblib
 uv run uvicorn production_app.api:app --host 127.0.0.1 --port 8000
 ```
 
-The trained model is not stored in Git, so `run.py train` must be run **once** after
-cloning. On macOS / Linux use `cp` instead of `copy`; the other commands are the same.
+- Swagger UI: <http://127.0.0.1:8000/docs> -> `POST /predict` -> **Try it out** ->
+  **Execute** (the body is pre-filled with dataset row 0, selected features only).
+- Stop with **Ctrl+C**. After retraining, restart the server to load the new model.
 
-- Interactive documentation (Swagger UI): <http://127.0.0.1:8000/docs>. Open
-  `POST /predict`, click **Try it out** and **Execute**: the example body is
-  already filled with a real row from the dataset.
-- Stop the server with **Ctrl+C** in the terminal where it runs.
-- The API reads `MODEL_PATH` (and `LOG_LEVEL`) from `.env` / environment variables,
-  just like the CLI. Without a `.env` file the default
-  `models/breast_cancer_pipeline.joblib` is used.
-
-### Endpoints and status codes
-
-| Request | Status | When | JSON body |
+| Request | Status | When | Body |
 |---|---|---|---|
-| `GET /health` | **200** | the model is loaded | `{"status": "ok", "model_loaded": true, "detail": "Model loaded."}` |
-| `GET /health` | **503** | the model file is missing or cannot be used | `{"status": "unavailable", "model_loaded": false, "detail": "The model is not available. ..."}` |
-| `POST /predict` | **200** | valid input | `{"predicted_class": 0, "predicted_label": "malignant", "probability": 1.0}` |
-| `POST /predict` | **422** | missing, extra, non-numeric, NaN or infinite feature, or broken JSON | `{"detail": [{"type": ..., "loc": [...], "msg": ...}]}` |
-| `POST /predict` | **503** | the model is not available | `{"detail": "The model is not available. Train it with 'uv run python run.py train' and check the server logs."}` |
+| `GET /health` | 200 | model loaded | `{"status":"ok","model_loaded":true,"detail":"Model loaded."}` |
+| `GET /health` | 503 | model missing, broken or not matching the feature list | `{"status":"unavailable","model_loaded":false,"detail":"The model is not available. ..."}` |
+| `POST /predict` | 200 | valid input | `{"predicted_class":0,"predicted_label":"malignant","probability":1.0}` |
+| `POST /predict` | 422 | invalid input (see below) | `{"detail":[{"type":...,"loc":[...],"msg":...}]}` |
+| `POST /predict` | 503 | model not available | `{"detail":"The model is not available. Train it with 'uv run python run.py train' and check the server logs."}` |
 
-Error responses never contain stack traces, file paths or internal error messages;
-those details are written only to the server log.
+`predicted_class`: **0 = malignant, 1 = benign**; `probability` is the model's
+probability for the predicted class. Errors never contain stack traces, file paths or
+your input values; details go to the server log only.
 
-Class labels: `predicted_class` **0 = `malignant`**, **1 = `benign`**.
-`probability` is the model's probability (0 to 1) for the predicted class.
-Logistic Regression supports `predict_proba`, so this score is real model output.
+### Request
 
-### Request format
-
-The body is one JSON object with a `features` object holding **all 30 features,
-each exactly once**, using the exact names from the dataset (they contain spaces):
+A complete valid request (dataset row 0, the 10 selected features):
 
 ```json
 {
   "features": {
     "mean radius": 17.99,
-    "mean texture": 10.38,
-    "...": "... all 30 features ...",
-    "worst fractal dimension": 0.1189
+    "mean perimeter": 122.8,
+    "mean area": 1001.0,
+    "mean concavity": 0.3001,
+    "mean concave points": 0.1471,
+    "worst radius": 25.38,
+    "worst perimeter": 184.6,
+    "worst area": 2019.0,
+    "worst concavity": 0.7119,
+    "worst concave points": 0.2654
   }
 }
 ```
 
-The 30 required feature names (10 measurements x 3 statistics):
+Real response: `{"predicted_class":0,"predicted_label":"malignant","probability":1.0}`
 
-| Measurement | Mean | Standard error | Worst |
-|---|---|---|---|
-| radius | `mean radius` | `radius error` | `worst radius` |
-| texture | `mean texture` | `texture error` | `worst texture` |
-| perimeter | `mean perimeter` | `perimeter error` | `worst perimeter` |
-| area | `mean area` | `area error` | `worst area` |
-| smoothness | `mean smoothness` | `smoothness error` | `worst smoothness` |
-| compactness | `mean compactness` | `compactness error` | `worst compactness` |
-| concavity | `mean concavity` | `concavity error` | `worst concavity` |
-| concave points | `mean concave points` | `concave points error` | `worst concave points` |
-| symmetry | `mean symmetry` | `symmetry error` | `worst symmetry` |
-| fractal dimension | `mean fractal dimension` | `fractal dimension error` | `worst fractal dimension` |
+Rules: all 10 names exactly once; JSON numbers only (`"17.99"` as a string, `true`
+and `null` are rejected, not converted); no `NaN` / `Infinity`; no other keys. The
+20 removed features are **rejected**, so a Task 02 request with all 30 features
+now gets 422. Key order does not matter: the API reorders values to the model's order.
 
-Validation rules (checked by Pydantic before the model is used):
+Real 422 example, `"mean texture"` (a removed feature) added:
 
-- every one of the 30 names is required; an unknown or misspelled name is rejected;
-- values must be JSON numbers (`17.99` or `18`). Strings such as `"17.99"` and
-  booleans such as `true` are rejected on purpose instead of being converted;
-- `NaN` and `Infinity` are rejected.
-
-The order of the keys in the JSON does not matter: the API always puts the values
-into the order the model was trained with.
-
-### Example requests (Windows PowerShell)
-
-Create a complete, valid `request.json` from the first row of the dataset, so you do
-not have to type 30 values (run in the project folder; works in PowerShell and bash):
-
-```powershell
-uv run python -c "import json; from sklearn.datasets import load_breast_cancer; row = load_breast_cancer(as_frame=True).data.iloc[0]; open('request.json', 'w').write(json.dumps({'features': row.to_dict()}, indent=2))"
+```json
+{"detail":[{"type":"extra_forbidden","loc":["body","features","mean texture"],"msg":"Extra inputs are not permitted"}]}
 ```
 
-`request.json` is listed in `.gitignore`. With the server running, in a **second**
-PowerShell window:
+Other real 422 messages: missing field -> `"Field required"`; string, boolean or null
+-> `"Input should be a valid number"`; NaN / Infinity -> `"Input should be a finite
+number"`; broken JSON -> `"JSON decode error"`.
+
+### Example calls (PowerShell, second window)
 
 ```powershell
+uv run python -c "import json; from production_app.schemas import EXAMPLE_FEATURES; open('request.json', 'w').write(json.dumps({'features': EXAMPLE_FEATURES}, indent=2))"
 Invoke-RestMethod http://127.0.0.1:8000/health
 Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/predict -ContentType 'application/json' -InFile request.json
-```
-
-`Invoke-RestMethod` shows only successful answers (for 4xx/5xx it raises an error).
-To see the status code and the JSON of any answer, use `curl.exe` (built into
-Windows 11):
-
-```powershell
 curl.exe -s -w "  HTTP %{http_code}`n" -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" --data-binary "@request.json"
 ```
 
-Real output: `{"predicted_class":0,"predicted_label":"malignant","probability":1.0}  HTTP 200`
+The first line writes the valid request above to `request.json` (ignored by Git).
+`Invoke-RestMethod` raises an error for 4xx/5xx; `curl.exe` shows any status and body.
 
-On macOS / Linux: `curl -s -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json" --data-binary @request.json`.
+## Run the Streamlit app
 
-### Validation error examples (real responses, HTTP 422)
+With the API running (locally or in Docker), in a second window:
 
-Missing `mean radius`:
-
-```json
-{"detail":[{"type":"missing","loc":["body","features","mean radius"],"msg":"Field required"}]}
+```powershell
+uv run streamlit run streamlit_app.py
 ```
 
-`"mean texture": "abc"` (also returned for `"17.5"` as a string, or `true`):
+Open <http://localhost:8501>. Click **Use sample values (dataset row 0)** (or type
+your own values), then **Predict**. The page shows the label, the class and the
+probability. Empty fields are reported, never filled with zeros.
 
-```json
-{"detail":[{"type":"float_type","loc":["body","features","mean texture"],"msg":"Input should be a valid number"}]}
+The app only talks to the API over HTTP (`POST {API_URL}/predict`, 5-second timeout);
+it never loads the model. Set `API_URL` in `.env`, or for one session:
+
+```powershell
+$env:API_URL = "http://127.0.0.1:8010"; uv run streamlit run streamlit_app.py
 ```
 
-`"mean area": NaN` or `Infinity`:
+It shows a clear message for invalid input (422), an unreachable API, a timeout, a
+missing model (503) and an unexpected response.
 
-```json
-{"detail":[{"type":"finite_number","loc":["body","features","mean area"],"msg":"Input should be a finite number"}]}
+## Run the API in Docker
+
+The image contains only the API (Python 3.13 slim, runtime packages from `uv.lock`,
+`production_app/` with the feature list), no dev tools, Streamlit, tests, notebook,
+`.env` or Git files. It does **not** contain the model and never trains: train on the
+host first, then mount `models/` **read-only**. Run from the project folder (paths with
+spaces work because `${PWD}` is quoted):
+
+```powershell
+uv run python run.py train                                   # once, on the host
+docker build -t breast-cancer-api:task03 .
+docker run -d --init --name bc-api -p 8010:8000 -v "${PWD}\models:/app/models:ro" breast-cancer-api:task03
+docker logs bc-api                                           # "Loaded model from /app/models/..."
+Invoke-RestMethod http://127.0.0.1:8010/health
+Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8010/predict -ContentType 'application/json' -InFile request.json
 ```
 
-Misspelled name `"mean radiuss"`:
+- `-p 8010:8000`: host port 8010 -> container port 8000 (Uvicorn listens on `0.0.0.0:8000`
+  inside). Swagger: <http://127.0.0.1:8010/docs>.
+- `MODEL_PATH` defaults to `models/breast_cancer_pipeline.joblib`, resolved from `/app`,
+  which is exactly where the volume is mounted.
+- `--init` lets the container stop cleanly.
+- Point Streamlit at it: `$env:API_URL = "http://127.0.0.1:8010"; uv run streamlit run streamlit_app.py`.
+- Without a mounted model, `/health` and `/predict` return 503.
 
-```json
-{"detail":[{"type":"extra_forbidden","loc":["body","features","mean radiuss"],"msg":"Extra inputs are not permitted"}]}
+Stop and remove the container:
+
+```powershell
+docker stop bc-api
+docker rm bc-api
 ```
 
-### When is the model loaded?
+## Tests and code quality
 
-- The pipeline is loaded **once, when the server starts**, and kept in memory. Every
-  request reuses it; a request never reads, writes, trains or refits the model.
-- On loading, the API checks that the file is the expected model: it can predict
-  probabilities, expects exactly the 30 features in the training order, and has 2 classes.
-- If the model is missing or broken at startup, the server **still starts**: `/health`
-  answers 503 and `/predict` answers 503. Each new request tries to load the model
-  again, so as soon as you run `uv run python run.py train`, the API becomes healthy
-  **without a restart**.
-- Once a model is loaded it is kept. If you retrain while the server is running,
-  **restart the server** (Ctrl+C, then start it again) to use the new model.
+```powershell
+uv sync --locked
+uv run pytest -q
+uv run ruff check .
+uv run black --check .
+uv run pre-commit run --all-files
+```
 
-### Troubleshooting
+The tests need no server, Docker, network or existing model: each test trains or
+saves into a temporary folder, and FastAPI's `TestClient` runs the app in-process with
+its startup code. Covered: fewer, ordered features; the selector sees training rows only;
+the tracked feature list matches training; the saved model reloads and predicts the
+10-column shape without refitting, with identical predictions; an old 30-feature model
+is refused; broken feature lists are rejected; 30- and 10-column CSVs give the same
+result; `/health` 200; valid `/predict` 200 equal to direct inference; shuffled keys;
+422 for missing, removed, misspelled, extra, string, boolean, null, NaN, Infinity and
+broken JSON; missing or incompatible model -> 503 without internal details; UI payload,
+API schema, feature list and model agree; Streamlit HTTP helper for 200, 422, 503,
+unreachable, timeout and unexpected responses; plus the Task 01 / 02 tests.
+
+## Troubleshooting
 
 | Problem | Fix |
 |---|---|
-| `/health` returns 503 | Run `uv run python run.py train`, check `MODEL_PATH` in `.env`, then read the server log for the exact reason. |
-| `uv` is not recognized | Install uv (see Prerequisites) or, if you installed it with pip, use `python -m uv ...` instead of `uv ...`. |
-| Port 8000 is already in use | Start on another port, e.g. `--port 8001`, and use that port in the URLs. |
-| 422 response | Read `loc` and `msg`: they name the exact feature and the problem. |
-| `Invoke-RestMethod` shows a red error | That is how it reports 4xx/5xx; use the `curl.exe` command above to see the JSON body. |
-| The server does not start and logs `Configuration error` / `ConfigError` | A value in `.env` is invalid (e.g. `TEST_SIZE=abc`); fix it as described in Task 01 step 4. |
+| `/health` returns 503 | Run `uv run python run.py train`, check `MODEL_PATH`, read the server log (it says if the model is missing or does not match the feature list). Restart the API after retraining. |
+| `uv` is not recognized | Install uv, or use `python -m uv ...` if installed with pip. |
+| Port 8000 / 8010 / 8501 in use | Choose another port (`--port 8001`, `-p 8011:8000`, `--server.port 8502`) and update `API_URL`. |
+| Streamlit: "Cannot reach the API" | Start the API or container and check `API_URL`. |
+| 422 with `extra_forbidden` for a feature | That feature was removed by feature selection; send only the 10 listed features. |
+| Docker: `docker` not found / cannot connect | Start Docker Desktop. |
+| Container 503 | Train on the host first and check the `-v` mount path; see `docker logs bc-api`. |
+| `Configuration error` at startup | Fix the named value in `.env`. |
+
+## Demo sequence
+
+1. `uv run python run.py train`: show the baseline vs selected table in the log.
+2. `docker run ...` (above), `docker logs bc-api`, open <http://127.0.0.1:8010/health>.
+3. `$env:API_URL = "http://127.0.0.1:8010"; uv run streamlit run streamlit_app.py`:
+   sample values -> **Predict** -> *malignant (class 0), 100.00 %*.
+4. Swagger `/docs` on port 8010: send the example, then add `"mean texture"` -> 422.
+5. Explain the architecture (How it works) and the honest results.
+6. `docker stop bc-api` and `docker rm bc-api`.
+
+## What was verified
+
+Checked on Windows 11 on 2026-12-29 (Python 3.13, uv 0.13.13, Docker Desktop 29.9.2):
+
+- Task 02 baseline reproduced before any change: 455 / 114 rows, accuracy 0.9825,
+  macro F1 0.9812, confusion `[[41, 1], [1, 71]]`; starting test suite 28 passed.
+- `run.py train` -> the metrics and 10 features above; retraining writes an identical
+  `selected_features.json`.
+- CLI `predict` (held-out rows, 10-column and 30-column CSVs) in a new process.
+- Local API: `/health` 200, Swagger example 200, the PowerShell `Invoke-RestMethod`
+  and `curl.exe` commands above.
+- Docker: image built; container `/health` 200, `/docs` 200, valid `/predict` 200;
+  shuffled keys 200 with the same result; missing, removed, extra, string, boolean,
+  null, NaN, all-30-features and broken-JSON requests 422 with no leaked details;
+  a container without a model answered 503 on both endpoints; the read-only mount
+  refused writes; the model file's SHA-256 was unchanged after predictions.
+- Streamlit against the local API and against the container: dataset row 0 ->
+  malignant (class 0), 100.00 %; the request appeared in the container log; empty
+  form and a stopped API gave clear messages.
+- The same sample gives the same answer everywhere: row 0 -> malignant, 1.0 in CLI,
+  API, container and Streamlit; held-out row 501 -> malignant, 0.6163 in CLI and API.
+- `uv sync --locked`, `pytest` (67 passed), `ruff check`, `black --check`,
+  `pre-commit run --all-files` all pass.
+
+## Limitations
+
+- Educational project on a small public dataset; not validated for clinical use.
+- The 10-feature model is less accurate than the 30-feature baseline on this split.
+- k = 10 is a fixed design choice; the filter can keep redundant features.
+- One random split of 114 test rows; no cross-validation or confidence intervals.
+- The API loads the model once; restart it after retraining.

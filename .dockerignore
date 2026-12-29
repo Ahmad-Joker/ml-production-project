@@ -1,0 +1,36 @@
+# Keep the build context small and free of secrets and personal files.
+# The Dockerfile only copies pyproject.toml, uv.lock, .python-version and
+# production_app/, but excluding the rest also keeps it out of the build context.
+
+# Environments, secrets and Git
+.venv/
+.env
+.git/
+.gitignore
+.gitattributes
+
+# Caches and Python build files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Trained models: mounted at run time, never baked into the image
+models/
+
+# Not needed to serve the API
+notebooks/
+tests/
+data/
+streamlit_app.py
+run.py
+request.json
+.pre-commit-config.yaml
+Dockerfile
+.dockerignore
+README.md
+
+# Personal documents, in case any are ever placed here
+*.pdf
+*.txt
